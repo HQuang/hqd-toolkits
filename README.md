@@ -4,6 +4,7 @@
 
 - `knowledge` to install, inspect, diagnose, or safely remove a project’s Codex + MCP Memory + Obsidian knowledge workflow.
 - `stripe` to list and run Stripe-related shell scripts supplied by the package or the user.
+- `vcam` to stream a video to a Linux virtual camera using v4l2loopback.
 
 ## Requirements
 
@@ -13,6 +14,7 @@
 - For the AI workflow, install the Codex CLI and AgentKit (`ak`) by following the [Codex CLI documentation](https://developers.openai.com/codex/cli/) and [AgentKit installation documentation](https://docs.agentkit.best/en/stable/getting-started/installation).
 - For `knowledge install`, no Obsidian app or vault setup is required. The installer creates a filesystem vault by default; `--vault` can point to an existing vault.
 - For Stripe workflows, install and authenticate the Stripe CLI and install `jq`; refer to the [Stripe CLI documentation](https://docs.stripe.com/stripe-cli).
+- For `vcam`, Linux needs FFmpeg, `setsid`, `sudo`, `modprobe`, `modinfo`, and the v4l2loopback kernel module.
 
 ## Install
 
@@ -27,7 +29,7 @@ hqd-toolkits --help
 
 `npm install -g hqd-toolkits` installs the package under npm's global prefix and exposes the `hqd-toolkits` command in `<prefix>/bin/`. When npm allows lifecycle scripts, the package's `postinstall` hook also copies the bundled extensions into `~/.hqd/` by default, or into the directory set by `HQD_HOME`:
 
-- `commands/knowledge.sh` and `commands/stripe.sh` to `~/.hqd/commands/` (or `$HQD_HOME/commands/`).
+- `commands/knowledge.sh`, `commands/stripe.sh`, and `commands/vcam.sh` to `~/.hqd/commands/` (or `$HQD_HOME/commands/`).
 - The knowledge manager and Stripe scripts to their matching paths under `~/.hqd/scripts/` (or `$HQD_HOME/scripts/`).
 
 This extension directory is separate from the npm package location. If npm is configured to ignore or block install scripts, the package and command are installed but the extension copies are not created or upgraded.
@@ -86,7 +88,7 @@ hqd-toolkits knowledge uninstall \
 
 The selectors must match the trusted receipt. Modified files, edited blocks, and non-empty directories are preserved. Purging never recursively deletes notes or a non-empty vault. If `XDG_DATA_HOME` is unset, use `$HOME/.local/share` in the example paths.
 
-Knowledge workflows use filesystem operations for ordinary note reads, writes, and search, so they work without Obsidian, a GUI, an API key, or a REST plugin. Filesystem `search_files` matches paths and filenames; use `rg` or equivalent content search for full-text search. Obsidian CLI is optional for app-native commands, while REST is optional for plugin-specific operations such as Dataview DQL or active-file control. Keep concurrent note writes on separate files or serialize writes to the same note, and route Memory edits through the configured Memory MCP service.
+The installer adds this workflow to the project AGENTS.md rule, which applies to Codex and every skill or agent in that project. Before answering, implementing, or delegating research, search MCP Memory and read any exact linked vault note; include relevant observations and note paths in agent tasks. After agents return, preserve reusable findings in Memory; for substantial decisions or findings, write or update the detailed vault note first and add a concise Memory observation pointing to it. Ordinary note reads, writes, and searches use filesystem operations, so they work without Obsidian, a GUI, an API key, or a REST plugin. Filesystem `search_files` matches paths and filenames; use `rg` or equivalent content search for full-text search. Obsidian CLI is optional for app-native commands, while REST is optional for plugin-specific operations such as Dataview DQL or active-file control. Keep concurrent note writes on separate files or serialize writes to the same note, and route Memory edits through the configured Memory MCP service.
 
 Run `hqd-toolkits knowledge --help` for all options, including `--project-dir`, the default paths, and independent `--memory`/`--vault` overrides.
 
@@ -100,6 +102,31 @@ hqd-toolkits stripe example --dry-run
 ```
 
 Scripts in `~/.hqd/scripts/stripe/` take precedence over bundled scripts with the same name. Arguments after the script name are forwarded to that script. The bundled `check_multi_customers` script follows Stripe subscription pages and reports `inactive` only after every page completed successfully without an active or trialing subscription. It validates Stripe JSON with `jq`; provider, parsing, and pagination errors return nonzero without an inactive result. The bundled `example` script is a placeholder, not a Stripe integration.
+
+### Virtual camera
+
+On Linux, check dependencies and load the module before starting the camera:
+
+```bash
+hqd-toolkits vcam --install
+hqd-toolkits vcam --status
+hqd-toolkits vcam --load-module
+hqd-toolkits vcam start 1.mp4
+hqd-toolkits vcam set another.mp4
+hqd-toolkits vcam set --color green
+hqd-toolkits vcam set --color '#ff0000'
+hqd-toolkits vcam now
+hqd-toolkits vcam list
+hqd-toolkits vcam stop
+```
+
+`--install` supports Linux systems with `apt-get` and uses `sudo` to update package indexes and install `ffmpeg`, `util-linux`, `kmod`, `v4l2loopback-dkms`, and `linux-headers-$(uname -r)`. It creates the video directory after installation succeeds. On other systems, install those dependencies manually. Module compilation requires matching kernel headers; Secure Boot may require signing the module before it can be loaded.
+
+Loading the module uses `sudo` to remove and reload `v4l2loopback`, creating `VCam` at `/dev/video0`; it can interrupt existing users of that module and requires the device number to be available. Video files default to `$HQD_HOME/VCam` (normally `~/.hqd/VCam`), configurable with `VCAM_DIR`; runtime files default to `/tmp/vcam`, configurable with `VCAM_RUN_DIR`. Videos in the previous `~/Documents/VCame` location are not moved; move them manually or set `VCAM_DIR` to the existing directory. The stream uses 1280×720 at 30 fps. `start` defaults to `1.mp4`; `set` switches an already running stream.
+
+`vcam --status` also prints the configured video directory.
+
+Use `start --color <color>` or `set --color <color>` to stream a solid color instead of a video. Colors can be FFmpeg color names (list them with `ffmpeg -colors`) or RGB values such as `'#ff0000'`; quote values beginning with `#` in the shell. `now` reports the active color or video, and `set <file>` switches back to video.
 
 ### User commands
 
