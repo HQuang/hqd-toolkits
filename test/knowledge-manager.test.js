@@ -35,7 +35,7 @@ async function call(environment, action, args = []) {
   const priorHome = process.env.HOME;
   const priorXdg = process.env.XDG_DATA_HOME;
   process.env.HQD_HOME = environment.home;
-  process.env.PATH = `${environment.bin}${path.delimiter}${priorPath}`;
+  process.env.PATH = environment.isolatedPath ? environment.bin : `${environment.bin}${path.delimiter}${priorPath}`;
   process.env.HOME = environment.userHome;
   if (environment.xdg === null) delete process.env.XDG_DATA_HOME;
   else process.env.XDG_DATA_HOME = environment.xdg;
@@ -586,4 +586,185 @@ test('SIGINT and SIGTERM during managed-file writes roll back and release the mu
     assert.equal(fs.existsSync(memory), false);
     assert.equal(fs.existsSync(path.join(environment.vault, 'Projects')), false);
   }
+});
+
+function receiptFile(environment) {
+  return path.join(environment.home, 'state/knowledge/receipts', `${crypto.createHash('sha256').update(environment.project).digest('hex')}.json`);
+}
+
+function readJson(file) { return JSON.parse(fs.readFileSync(file, 'utf8')); }
+
+function runGate(script, userHome, payload) {
+  const result = spawnSync(process.execPath, [script], { input: JSON.stringify(payload), env: { ...process.env, HOME: userHome }, encoding: 'utf8' });
+  assert.equal(result.status, 0, result.stderr);
+  return result.stdout ? JSON.parse(result.stdout) : null;
+}
+
+test('install adds Claude Code hooks and MCP servers that status, doctor, and uninstall manage', async () => {
+  const environment = setup();
+  const memory = path.join(environment.base, 'data', 'memory.jsonl');
+  const install = await call(environment, 'install', ['--vault', environment.vault, '--memory', memory]);
+  assert.equal(install.status, 0, install.stderr);
+
+  const hook = path.join(environment.project, '.claude/hooks/hqd-knowledge-gate.cjs');
+  assert.equal(fs.statSync(hook).mode & 0o111, 0o111);
+  assert.ok(fs.readFileSync(hook, 'utf8').includes(JSON.stringify(environment.vault)));
+  const settings = readJson(path.join(environment.project, '.claude/settings.local.json'));
+  const command = 'node "$CLAUDE_PROJECT_DIR/.claude/hooks/hqd-knowledge-gate.cjs"';
+  for (const event of ['UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop']) {
+    assert.equal(settings.hooks[event].length, 1, event);
+    assert.equal(settings.hooks[event][0].hooks[0].command, command);
+  }
+  assert.deepEqual(settings.enabledMcpjsonServers, ['hqd_knowledge_memory', 'hqd_knowledge_obsidian']);
+  const mcp = readJson(path.join(environment.project, '.mcp.json'));
+  assert.equal(mcp.mcpServers.hqd_knowledge_memory.env.MEMORY_FILE_PATH, memory);
+  assert.deepEqual(mcp.mcpServers.hqd_knowledge_obsidian.args, ['-y', '@modelcontextprotocol/server-filesystem', environment.vault]);
+  assert.equal(readJson(receiptFile(environment)).schemaVersion, 3);
+
+  const status = await call(environment, 'status');
+  assert.equal(status.status, 0, status.stderr);
+  assert.match(status.stdout, /Claude Code hooks: installed$/m);
+  const diagnosis = await call(environment, 'doctor');
+  assert.equal(diagnosis.status, 0, diagnosis.stderr);
+  assert.match(diagnosis.stdout, /Claude Code hooks: installed/);
+
+  const uninstall = await call(environment, 'uninstall');
+  assert.equal(uninstall.status, 0, uninstall.stderr);
+  for (const file of ['.claude', '.mcp.json']) assert.equal(fs.existsSync(path.join(environment.project, file)), false, file);
+});
+
+test('status reports knowledge and Memory integration for each agent found on the machine', async () => {
+  const environment = { ...setup(), isolatedPath: true };
+  const priorCodexHome = process.env.CODEX_HOME;
+  delete process.env.CODEX_HOME;
+  try {
+    fs.writeFileSync(path.join(environment.bin, 'claude'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    fs.mkdirSync(path.join(environment.userHome, '.config', 'opencode'), { recursive: true });
+    const codexConfig = path.join(environment.userHome, '.codex', 'config.toml');
+    fs.mkdirSync(path.dirname(codexConfig));
+    fs.writeFileSync(codexConfig, `[projects.${JSON.stringify(environment.base)}]\ntrust_level = "trusted"\n`);
+    assert.equal((await call(environment, 'install', ['--vault', environment.vault])).status, 0);
+
+    const status = await call(environment, 'status');
+    assert.equal(status.status, 0, status.stderr);
+    assert.match(status.stdout, /^  Claude Code: found \(claude on PATH\)\n    Knowledge: installed \(gate hook and \.claude\/settings\.local\.json\)\n    Memory   : installed \(MCP servers in \.mcp\.json\)$/m);
+    assert.match(status.stdout, /^  Codex: found \(codex on PATH\)\n    Knowledge: installed \(AGENTS\.md\)\n    Memory   : installed \(MCP servers in \.codex\/config\.toml\)$/m);
+    assert.match(status.stdout, /^  OpenCode: found \(.*opencode exists\)\n    Knowledge: installed \(AGENTS\.md\)\n    Memory   : not configured/m);
+    assert.match(status.stdout, /^  Gemini CLI: not found$/m);
+
+    fs.writeFileSync(codexConfig, `[projects.${JSON.stringify(environment.base)}]\ntrust_level = "untrusted"\n`);
+    const agents = path.join(environment.project, 'AGENTS.md');
+    fs.writeFileSync(agents, fs.readFileSync(agents, 'utf8').replace('Project Knowledge Workflow', 'Edited Workflow'));
+    const changed = await call(environment, 'status');
+    assert.equal(changed.status, 0, changed.stderr);
+    assert.match(changed.stdout, /^  Codex: found \(codex on PATH\)\n    Knowledge: installed with problems \(run doctor\): missing or edited managed block in .*AGENTS\.md$/m);
+    assert.match(changed.stdout, /^    Memory   : installed \(MCP servers in \.codex\/config\.toml\); project is not trusted in .*config\.toml, so Codex ignores \.codex\/config\.toml$/m);
+  } finally {
+    if (priorCodexHome !== undefined) process.env.CODEX_HOME = priorCodexHome;
+  }
+});
+
+test('Claude settings merge keeps existing user entries and restores them on uninstall', async () => {
+  const environment = setup();
+  const settingsFile = path.join(environment.project, '.claude/settings.local.json');
+  const mcpFile = path.join(environment.project, '.mcp.json');
+  fs.mkdirSync(path.dirname(settingsFile));
+  const userSettings = { permissions: { allow: ['Bash(ls)'] }, hooks: { Stop: [{ hooks: [{ type: 'command', command: 'echo user' }] }] }, enabledMcpjsonServers: ['user'] };
+  const userMcp = { mcpServers: { user: { command: 'user-server' } } };
+  fs.writeFileSync(settingsFile, JSON.stringify(userSettings));
+  fs.writeFileSync(mcpFile, JSON.stringify(userMcp));
+
+  assert.equal((await call(environment, 'install', ['--vault', environment.vault, '--memory', path.join(environment.base, 'memory.jsonl')])).status, 0);
+  const merged = readJson(settingsFile);
+  assert.equal(merged.hooks.Stop.length, 2);
+  assert.deepEqual(merged.permissions, userSettings.permissions);
+  assert.equal(readJson(mcpFile).mcpServers.user.command, 'user-server');
+
+  const uninstall = await call(environment, 'uninstall');
+  assert.equal(uninstall.status, 0, uninstall.stderr);
+  assert.deepEqual(readJson(settingsFile), userSettings);
+  assert.deepEqual(readJson(mcpFile), userMcp);
+});
+
+test('a conflicting Claude MCP server stops install before any project file is written', async () => {
+  const environment = setup();
+  const mcpFile = path.join(environment.project, '.mcp.json');
+  const original = JSON.stringify({ mcpServers: { hqd_knowledge_memory: { command: 'mine' } } });
+  fs.writeFileSync(mcpFile, original);
+  const result = await call(environment, 'install', ['--vault', environment.vault, '--memory', path.join(environment.base, 'memory.jsonl')]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /mcpServers\.hqd_knowledge_memory already exists/);
+  assert.equal(fs.readFileSync(mcpFile, 'utf8'), original);
+  for (const file of ['AGENTS.md', '.claude', '.hqd-knowledge']) assert.equal(fs.existsSync(path.join(environment.project, file)), false, file);
+
+  fs.writeFileSync(mcpFile, '{ not json');
+  const invalid = await call(environment, 'install', ['--vault', environment.vault, '--memory', path.join(environment.base, 'memory.jsonl')]);
+  assert.notEqual(invalid.status, 0);
+  assert.match(invalid.stderr, /not valid JSON/);
+});
+
+test('doctor reports an edited Claude hook entry and uninstall preserves only that entry', async () => {
+  const environment = setup();
+  assert.equal((await call(environment, 'install', ['--vault', environment.vault, '--memory', path.join(environment.base, 'memory.jsonl')])).status, 0);
+  const settingsFile = path.join(environment.project, '.claude/settings.local.json');
+  const settings = readJson(settingsFile);
+  settings.hooks.PreToolUse[0].matcher = 'Bash';
+  fs.writeFileSync(settingsFile, JSON.stringify(settings));
+
+  const diagnosis = await call(environment, 'doctor');
+  assert.notEqual(diagnosis.status, 0);
+  assert.match(diagnosis.stderr, /missing or edited hooks\.PreToolUse/);
+  const uninstall = await call(environment, 'uninstall');
+  assert.equal(uninstall.status, 0, uninstall.stderr);
+  assert.match(uninstall.stderr, /Preserved edited or missing Claude entry hooks\.PreToolUse/);
+  assert.deepEqual(readJson(settingsFile), { hooks: { PreToolUse: [settings.hooks.PreToolUse[0]] } });
+});
+
+test('a schema-2 receipt without Claude entries still works and points to reinstalling', async () => {
+  const environment = setup();
+  assert.equal((await call(environment, 'install', ['--vault', environment.vault, '--memory', path.join(environment.base, 'memory.jsonl')])).status, 0);
+  const receipt = readJson(receiptFile(environment));
+  receipt.schemaVersion = 2;
+  receipt.entries = receipt.entries.filter(entry => !entry.id.startsWith('claude'));
+  fs.writeFileSync(receiptFile(environment), `${JSON.stringify(receipt, null, 2)}\n`, { mode: 0o600 });
+  const manifest = path.join(environment.project, '.hqd-knowledge/manifest.json');
+  fs.writeFileSync(manifest, `${JSON.stringify({ schemaVersion: 1, entries: receipt.entries }, null, 2)}\n`, { mode: 0o600 });
+  for (const file of ['.claude', '.mcp.json']) fs.rmSync(path.join(environment.project, file), { recursive: true });
+
+  const status = await call(environment, 'status');
+  assert.equal(status.status, 0, status.stderr);
+  assert.match(status.stdout, /Claude Code hooks: not installed \(run uninstall, then install again/);
+  const diagnosis = await call(environment, 'doctor');
+  assert.equal(diagnosis.status, 0, diagnosis.stderr);
+  assert.match(diagnosis.stdout, /Claude Code hooks: not installed/);
+  const uninstall = await call(environment, 'uninstall');
+  assert.equal(uninstall.status, 0, uninstall.stderr);
+  const reinstall = await call(environment, 'install', ['--vault', environment.vault, '--memory', path.join(environment.base, 'memory.jsonl')]);
+  assert.equal(reinstall.status, 0, reinstall.stderr);
+  assert.equal(fs.existsSync(path.join(environment.project, '.claude/settings.local.json')), true);
+});
+
+test('the generated Claude gate requires a Memory lookup and asks to record knowledge', async () => {
+  const environment = setup();
+  assert.equal((await call(environment, 'install', ['--vault', environment.vault, '--memory', path.join(environment.base, 'memory.jsonl')])).status, 0);
+  const script = path.join(environment.project, '.claude/hooks/hqd-knowledge-gate.cjs');
+  const gate = payload => runGate(script, environment.userHome, { session_id: 's1', ...payload });
+
+  assert.equal(gate({ hook_event_name: 'UserPromptSubmit' }), null);
+  assert.equal(gate({ hook_event_name: 'PreToolUse', tool_name: 'Read' }).hookSpecificOutput.permissionDecision, 'deny');
+  gate({ hook_event_name: 'PostToolUse', tool_name: 'mcp__hqd_knowledge_memory__search_nodes' });
+  assert.equal(gate({ hook_event_name: 'PreToolUse', tool_name: 'Read' }), null);
+  assert.equal(gate({ hook_event_name: 'Stop' }), null);
+
+  gate({ hook_event_name: 'PostToolUse', tool_name: 'Edit', tool_input: { file_path: path.join(environment.project, 'app.js') } });
+  assert.equal(gate({ hook_event_name: 'Stop' }).decision, 'block');
+  assert.equal(gate({ hook_event_name: 'Stop', stop_hook_active: true }), null);
+  gate({ hook_event_name: 'PostToolUse', tool_name: 'Write', tool_input: { file_path: path.join(environment.vault, 'Projects/project/Knowledge/note.md') } });
+  assert.equal(gate({ hook_event_name: 'Stop' }), null);
+
+  assert.equal(gate({ hook_event_name: 'UserPromptSubmit' }), null);
+  for (let i = 0; i < 5; i += 1) gate({ hook_event_name: 'PostToolUse', tool_name: 'Grep' });
+  assert.match(gate({ hook_event_name: 'Stop' }).reason, /5 read\/search calls/);
+  gate({ hook_event_name: 'PostToolUse', tool_name: 'mcp__memory__add_observations' });
+  assert.equal(gate({ hook_event_name: 'Stop' }), null);
 });
