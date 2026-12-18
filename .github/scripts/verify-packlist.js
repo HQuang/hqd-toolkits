@@ -12,6 +12,7 @@ const EXPECTED_FILES = new Set([
   'hqd-toolkits',
   'commands/knowledge.sh',
   'commands/stripe.sh',
+  'commands/vcam.sh',
   'scripts/install-extensions.js',
   'scripts/knowledge/knowledge-manager.js',
   'scripts/knowledge/knowledge-manager.sh',
