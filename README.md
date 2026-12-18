@@ -36,7 +36,7 @@ This extension directory is separate from the npm package location. If npm is co
 
 The hook records hashes and ownership in `~/.hqd/state/extensions/receipt.json` (or `$HQD_HOME/state/extensions/receipt.json`). On a later package install, it upgrades unchanged copies it owns and recognized copies from a known earlier release. It preserves modified, custom, and unknown same-name files and warns that they continue to take precedence over the bundled copy. The npm package's own files live under npm's install directory; removing the npm package does not remove the extension copies.
 
-Installing the npm package does not install a project's knowledge workflow or create notes. Run `hqd-toolkits knowledge install` from the target project to do that. It adds managed content to `AGENTS.md` and `.codex/config.toml`, creates the `knowledge-sync` files under `.agents/skills/`, and records its project state under `.hqd-knowledge/`. It creates the configured Memory JSONL file only if it does not already exist, and creates `Projects/<project-slug>/Knowledge/` under the configured vault. Existing Memory file contents are left as-is.
+Installing the npm package does not install a project's knowledge workflow or create notes. Run `hqd-toolkits knowledge install` from the target project to do that. It adds managed content to `AGENTS.md` and `.codex/config.toml`, creates the `knowledge-sync` files under `.agents/skills/`, adds the Claude Code integration described in [Claude Code hooks](#claude-code-hooks), and records its project state under `.hqd-knowledge/`. It creates the configured Memory JSONL file only if it does not already exist, and creates `Projects/<project-slug>/Knowledge/` under the configured vault. Existing Memory file contents are left as-is.
 
 The default data root is `${XDG_DATA_HOME}/hqd-toolkits` when `XDG_DATA_HOME` is an absolute path; when unset or relative, the installer uses `$HOME/.local/share/hqd-toolkits`. The default Memory file is `agent-memory/<project-slug>/memory.jsonl`, and the default filesystem vault is `agent-knowledge`. Pass `--memory PATH` or `--vault PATH` independently to choose either location. Absolute resolved paths are saved in a private per-user receipt and reused by status, doctor, recovery, and uninstall. Changing `XDG_DATA_HOME` or passing different paths later does not relocate an existing installation. No legacy Memory or vault content is migrated; copy it manually after making a backup if you want to move it. Data in the local XDG directory is not automatically backed up or synchronized, so configure your own backup/sync or select a synchronized vault with `--vault`.
 
@@ -89,6 +89,33 @@ hqd-toolkits knowledge uninstall \
 The selectors must match the trusted receipt. Modified files, edited blocks, and non-empty directories are preserved. Purging never recursively deletes notes or a non-empty vault. If `XDG_DATA_HOME` is unset, use `$HOME/.local/share` in the example paths.
 
 The installer adds this workflow to the project AGENTS.md rule, which applies to Codex and every skill or agent in that project. Before answering, implementing, or delegating research, search MCP Memory and read any exact linked vault note; include relevant observations and note paths in agent tasks. After agents return, preserve reusable findings in Memory; for substantial decisions or findings, write or update the detailed vault note first and add a concise Memory observation pointing to it. Ordinary note reads, writes, and searches use filesystem operations, so they work without Obsidian, a GUI, an API key, or a REST plugin. Filesystem `search_files` matches paths and filenames; use `rg` or equivalent content search for full-text search. Obsidian CLI is optional for app-native commands, while REST is optional for plugin-specific operations such as Dataview DQL or active-file control. Keep concurrent note writes on separate files or serialize writes to the same note, and route Memory edits through the configured Memory MCP service.
+
+#### Claude Code hooks
+
+`knowledge install` also sets up Claude Code in the project:
+
+- `.claude/hooks/hqd-knowledge-gate.cjs`, a generated hook script.
+- Hook entries in `.claude/settings.local.json` for `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, and `Stop`, plus `enabledMcpjsonServers` entries that approve the two MCP servers below.
+- `hqd_knowledge_memory` and `hqd_knowledge_obsidian` servers in `.mcp.json`, pointing to the same Memory file and vault as the Codex configuration.
+
+The hook makes each Claude Code prompt start with a Memory lookup. Until a Memory `search_nodes` or `open_nodes` call runs in that turn, it denies `Bash`, `PowerShell`, `Read`, `Grep`, `Glob`, `Edit`, `MultiEdit`, `Write`, `NotebookEdit`, and `Agent`. At the end of a turn that edited files or made at least five read or search calls without writing to Memory or the vault, it asks Claude once to record the result, or to say that nothing durable came out of the turn. Turn state lives in `~/.claude/state/hqd-knowledge/`. The hook lets Claude continue if that state is missing or the hook fails, and `HQD_KNOWLEDGE_GATE=off` turns it off.
+
+`.claude/settings.local.json` is personal Claude Code configuration and should not be committed. `.mcp.json` contains this machine's absolute Memory and vault paths, so review it before committing. The installer merges into existing JSON files: it refuses to install if a file is not a JSON object or already contains one of the managed entries, and existing entries are kept. Uninstall removes only the exact managed keys and array items, preserves any that were edited, and deletes a file only if the installer created it and nothing else remains.
+
+`status` reports whether the Claude Code hooks are installed. `doctor` fails if the hook script was changed or a managed entry is missing or edited, and warns if the `claude` command is not on `PATH`. Projects installed before Claude Code support report `Claude Code hooks: not installed`. To add the hooks, run `hqd-toolkits knowledge uninstall` and then `hqd-toolkits knowledge install`; Memory and vault data are preserved by default.
+
+#### Agent integration status
+
+`status` also lists the coding agents it finds on this machine, by their command on `PATH` or their home directory, and shows for each one whether it gets the project knowledge rules and the Memory and vault MCP servers:
+
+| Agent | Found by | Knowledge | Memory |
+| --- | --- | --- | --- |
+| Claude Code | `claude`, `~/.claude` | gate hook and `.claude/settings.local.json` hooks | `.mcp.json` servers |
+| Codex | `codex`, `$CODEX_HOME` or `~/.codex` | `AGENTS.md` block | `.codex/config.toml` block |
+| OpenCode | `opencode`, `~/.config/opencode` | `AGENTS.md` block | not configured by install |
+| Gemini CLI | `gemini`, `~/.gemini` | not configured (reads `GEMINI.md`) | not configured by install |
+
+A managed entry that was removed or edited shows as `installed with problems`. Codex reads a project's `.codex/config.toml` only for trusted projects, so `status` warns when neither the project nor its nearest listed parent has `trust_level = "trusted"` in the Codex `config.toml`. Agents that are not found are listed as `not found`.
 
 Run `hqd-toolkits knowledge --help` for all options, including `--project-dir`, the default paths, and independent `--memory`/`--vault` overrides.
 
@@ -150,9 +177,44 @@ The package also keeps its built-in commands and scripts and can use them direct
 
 ## Development
 
+### Run the checkout in an isolated sandbox
+
+Copies in `$HQD_HOME/commands` and `$HQD_HOME/scripts` (default `~/.hqd`) take precedence over the checkout's bundled files. To exercise your source changes, point `HQD_HOME` at an empty directory and keep test data out of your real locations:
+
 ```bash
-npm test
-npm pack --dry-run
+cd hqd-toolkits
+export SANDBOX=/tmp/hqd-dev
+mkdir -p "$SANDBOX"/{home,xdg,project}
+export HQD_HOME="$SANDBOX/home/.hqd"   # no user copies, so the checkout's files run
+export XDG_DATA_HOME="$SANDBOX/xdg"    # default Memory and vault go here
+alias hqd-dev="node $PWD/bin/hqd-toolkits.js"
+
+hqd-dev --help                         # "User extensions:" should show the sandbox path
+git -C "$SANDBOX/project" init -q
+hqd-dev knowledge install   --project-dir "$SANDBOX/project"
+hqd-dev knowledge status    --project-dir "$SANDBOX/project"
+hqd-dev knowledge doctor    --project-dir "$SANDBOX/project"
+hqd-dev knowledge uninstall --project-dir "$SANDBOX/project"
+```
+
+Do not run `npm install` or `npm link` in this shell: `postinstall` would copy the scripts into `$HQD_HOME`, and those copies would then shadow later source edits. To also keep agent detection in `knowledge status` away from your real `~/.codex` and agent home directories, add `export HOME="$SANDBOX/home"`; the Agents section then reflects the sandbox rather than your machine.
+
+To test the packaged install, including `postinstall`, install the tarball into a temporary prefix so the global install stays untouched:
+
+```bash
+npm pack
+npm install -g --prefix "$SANDBOX/npm" ./hqd-toolkits-*.tgz
+"$SANDBOX/npm/bin/hqd-toolkits" --help
+```
+
+Clean up by closing the shell, or with `rm -rf "$SANDBOX"` followed by `unset HQD_HOME XDG_DATA_HOME SANDBOX` and `unalias hqd-dev`.
+
+### Tests
+
+```bash
+node --test test/knowledge-manager.test.js   # one suite
+npm test                                     # all unit tests and the package smoke check
+npm pack --dry-run                           # list the files that would be published
 ```
 
 The package smoke check is also run automatically before packaging.
