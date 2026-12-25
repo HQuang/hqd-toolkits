@@ -15,6 +15,7 @@
 - For `knowledge install`, no Obsidian app or vault setup is required. The installer creates a filesystem vault by default; `--vault` can point to an existing vault.
 - For Stripe workflows, install and authenticate the Stripe CLI and install `jq`; refer to the [Stripe CLI documentation](https://docs.stripe.com/stripe-cli).
 - For `vcam`, Linux needs FFmpeg, `setsid`, `sudo`, `modprobe`, `modinfo`, and the v4l2loopback kernel module.
+- For `simulator`, Linux (Ubuntu is what docker-android supports) with a CPU that supports virtualization, `sudo`, and `apt-get`; `simulator install` sets up Docker and KVM after asking.
 
 ## Install
 
@@ -29,8 +30,8 @@ hqd-toolkits --help
 
 `npm install -g hqd-toolkits` installs the package under npm's global prefix and exposes the `hqd-toolkits` command in `<prefix>/bin/`. When npm allows lifecycle scripts, the package's `postinstall` hook also copies the bundled extensions into `~/.hqd/` by default, or into the directory set by `HQD_HOME`:
 
-- `commands/knowledge.sh`, `commands/stripe.sh`, and `commands/vcam.sh` to `~/.hqd/commands/` (or `$HQD_HOME/commands/`).
-- The knowledge manager and Stripe scripts to their matching paths under `~/.hqd/scripts/` (or `$HQD_HOME/scripts/`).
+- `commands/knowledge.sh`, `commands/simulator.sh`, `commands/stripe.sh`, and `commands/vcam.sh` to `~/.hqd/commands/` (or `$HQD_HOME/commands/`).
+- The knowledge manager, simulator helpers, and Stripe scripts to their matching paths under `~/.hqd/scripts/` (or `$HQD_HOME/scripts/`).
 
 This extension directory is separate from the npm package location. If npm is configured to ignore or block install scripts, the package and command are installed but the extension copies are not created or upgraded.
 
@@ -154,6 +155,43 @@ Loading the module uses `sudo` to remove and reload `v4l2loopback`, creating `VC
 `vcam --status` also prints the configured video directory.
 
 Use `start --color <color>` or `set --color <color>` to stream a solid color instead of a video. Colors can be FFmpeg color names (list them with `ffmpeg -colors`) or RGB values such as `'#ff0000'`; quote values beginning with `#` in the shell. `now` reports the active color or video, and `set <file>` switches back to video.
+
+### Android simulator
+
+`simulator` runs Android emulators in Docker with the [budtmo/docker-android](https://github.com/budtmo/docker-android) image `budtmo/docker-android:emulator_14.0` (Android 14). It is Android only and needs Linux with KVM.
+
+```bash
+hqd-toolkits simulator install
+hqd-toolkits simulator device_list
+hqd-toolkits simulator start
+hqd-toolkits simulator start --device "Pixel C" --persist
+hqd-toolkits simulator start --instance 2
+hqd-toolkits simulator status
+hqd-toolkits simulator install_app --device "Pixel C"
+hqd-toolkits simulator logs -f
+hqd-toolkits simulator stop --pause
+hqd-toolkits simulator restart
+hqd-toolkits simulator refresh
+hqd-toolkits simulator remove --device "Pixel C"
+hqd-toolkits simulator doctor
+hqd-toolkits simulator uninstall
+```
+
+`install` asks before each change; `-y` answers yes to every prompt, and an empty answer means no. It loads the KVM module (`kvm_intel` or `kvm_amd`) and writes `/etc/modules-load.d/hqd-simulator-kvm.conf` when the CPU supports virtualization but `/dev/kvm` is missing, installs `cpu-checker` (`kvm-ok`) when it is missing, installs `docker.io` with `apt-get` only when no `docker` command exists, offers to add you to the `docker` group, pulls the image (`--playstore` also pulls `emulator_playstore_14.0`), and creates the apps directory. Membership in the `docker` group is equivalent to root access and applies after you log in again; until then, or if you decline, the command uses `sudo docker`. If the image lacks `adb` or `aapt2` and the host has neither, `install` offers the `adb` and `aapt` apt packages. A CPU without virtualization support cannot be fixed by software: enable VT-x/AMD-V in the BIOS, or nested virtualization in a VM or WSL2.
+
+Each device runs in its own container, `hqd-sim-<device>`, so several devices can run at once. Ports come from the device's position in `device_list`: noVNC on `6080 + i` and adb on `5600 + i` (Samsung Galaxy S10, the default, uses `http://127.0.0.1:6080` and `adb connect 127.0.0.1:5600`; Pixel C uses 6091 and 5611). Override them with `--port` and `--adb-port`.
+
+To run more than one emulator of the same device, add `--instance N` (1–9, default 1). Instance N runs in `hqd-sim-<device>-N` with its own `--persist` volume, and its default ports move up by `100 × (N − 1)`: `start --instance 2` runs a second Samsung Galaxy S10 on noVNC 6180 and adb 5700. `stop`, `restart`, `refresh`, `remove`, `logs`, and `install_app` accept `--instance` together with `--device`, and menus and `status` show instances as `Samsung Galaxy S10 #2`. Each emulator needs about 2–4 GB of RAM. Both ports bind to `127.0.0.1`. If a port is taken, `start` names the process or device that holds it and stops; it never picks another port. When `start` creates a container, and on every `refresh`, the image is pulled first, so a changed `emulator_14.0` tag is downloaded again; without network access the local image is used. `start` on an existing device resumes, restarts, or (when the requested settings differ) recreates its container without pulling.
+
+`--lan` publishes noVNC on all interfaces and requires a VNC password, which noVNC then asks for. Prefer `HQD_SIM_VNC_PASSWORD=<password>` over `--password`, because command-line arguments are visible in `ps`. The password reaches Docker through the environment, not its argument list. adb is never published to the network.
+
+`stop`, `restart`, `refresh`, `remove`, `logs`, and `install_app` act on the device named by `--device`. Without it they use the only device, show a numbered menu of every device and its state when run in a terminal, or fail and ask for `--device` when run from a script. `stop` stops the container; `stop --pause` pauses it and keeps its memory, and the next `start` resumes it. Without `--persist`, device data is lost when the container restarts, including after `restart`. `refresh` asks first (`-y` skips the question), then pulls the image, removes the container and its `--persist` volume, and recreates the device with the same ports, LAN, Play Store, persist, and password settings, so apps must be installed again. `remove` asks first (`-y` skips the question), then deletes the device's container and, if it has one, its `--persist` volume; images, the receipt, and other devices are kept. `logs` shows the container log (`-n` lines, `-f` to follow); `logs --emulator` shows `/home/androidusr/logs/device.stdout.log` of a running device.
+
+`install_app` installs the `.apk` files at the top level of `$HQD_HOME/Simulator/apps` (normally `~/.hqd/Simulator/apps`, configurable with `SIMULATOR_APPS_DIR`) on a running, fully booted device. It reads each package name with `aapt2` and skips packages that are already installed, whatever their version, so it does not update apps. `.apks`, `.xapk`, and other files are reported and skipped. It prints `INSTALLED`, `SKIP`, `FAIL`, or `WARN` per file and a summary, continues after a failure, and exits non-zero if any file failed. It uses `adb` and `aapt2` from the image when present and falls back to host tools.
+
+`status` lists Docker, the images, and every device with its `device_status`, URLs, and settings, marks devices running an older image than the local one, and exits non-zero when no device is running. `doctor` checks the OS, virtualization, `/dev/kvm`, `kvm-ok`, Docker access, free disk space, port conflicts, LAN passwords, the install receipt, and the tools `install_app` needs; each problem includes a fix, and it exits non-zero on any `FAIL`.
+
+`install` records what it added in `$HQD_HOME/state/simulator/receipt`. `uninstall` asks before each step and removes only what it manages: containers labelled by the simulator, `hqd-sim-*` volumes (asked separately), images it pulled, the `docker` group membership it added, the packages it installed, and the KVM autoload file. It removes `docker.io` only when `install` installed it, you confirm or pass `--remove-docker`, and no other container or image remains; a Docker installation that existed before is never removed. Loaded KVM modules are left in place until reboot. The apps directory is removed only when empty, so your APK files are kept. The receipt is deleted only after everything recorded in it has been removed.
 
 ### User commands
 
