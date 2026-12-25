@@ -28,6 +28,12 @@ if (!version.includes('hqd-toolkits 0.1.0')) throw new Error('version output mis
 const help = run(['--help']);
 if (!help.includes('knowledge')) throw new Error('knowledge command missing from help');
 if (!help.includes('stripe')) throw new Error('stripe command missing from help');
+if (!help.includes('simulator')) throw new Error('simulator command missing from help');
+
+const simulatorHelp = run(['simulator', '--help']);
+for (const sub of ['install', 'uninstall', 'device_list', 'start', 'restart', 'refresh', 'install_app', 'remove']) {
+  if (!simulatorHelp.includes(sub)) throw new Error(`simulator help missing ${sub}: ${simulatorHelp}`);
+}
 
 const knowledgeHelp = run(['knowledge', '--help']);
 if (!knowledgeHelp.includes('install') || !knowledgeHelp.includes('uninstall')) {
