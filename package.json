@@ -1,6 +1,6 @@
 {
   "name": "hqd-toolkits",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "HQ Dev CLI toolkit with Codex + AgentKit + MCP Memory + Obsidian knowledge workflow",
   "license": "MIT",
   "type": "commonjs",

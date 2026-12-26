@@ -257,6 +257,10 @@ npm pack --dry-run                           # list the files that would be publ
 
 The package smoke check is also run automatically before packaging.
 
+### Releasing
+
+See [docs/releasing.md](docs/releasing.md) (in Vietnamese) for how to check, stage, and publish a version.
+
 ## License
 
 [MIT](LICENSE)

@@ -23,7 +23,7 @@ function run(args) {
 }
 
 const version = run(['--version']);
-if (!version.includes('hqd-toolkits 0.1.0')) throw new Error('version output mismatch');
+if (!version.includes('hqd-toolkits 0.2.0')) throw new Error('version output mismatch');
 
 const help = run(['--help']);
 if (!help.includes('knowledge')) throw new Error('knowledge command missing from help');
